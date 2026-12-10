@@ -1,0 +1,2771 @@
+import 'dart:ui' show PointerDeviceKind;
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:intl/intl.dart' show DateFormat;
+import 'package:uuid/uuid.dart' show Uuid;
+
+void main() {
+  runApp(const GuestFlowApp());
+}
+
+class GuestFlowApp extends StatefulWidget {
+  const GuestFlowApp({super.key});
+
+  @override
+  State<GuestFlowApp> createState() => _GuestFlowAppState();
+}
+
+class _GuestFlowAppState extends State<GuestFlowApp> {
+  late final GuestStore store = GuestStore();
+
+  @override
+  void dispose() {
+    store.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GuestScope(
+      store: store,
+      child: MaterialApp(
+        title: 'GuestFlow — Penerimaan Tamu Digital',
+        debugShowCheckedModeBanner: false,
+        theme: AppTheme.light(),
+        scrollBehavior: const MaterialScrollBehavior().copyWith(
+          dragDevices: {
+            PointerDeviceKind.touch,
+            PointerDeviceKind.mouse,
+            PointerDeviceKind.trackpad,
+          },
+        ),
+        onGenerateRoute: (settings) {
+          final name = settings.name ?? '/';
+          if (name.startsWith('/ticket')) {
+            final id = settings.arguments as String? ??
+                Uri.tryParse(name)?.queryParameters['id'];
+            return _page(TicketPage(guestId: id ?? ''), settings);
+          }
+          return switch (name) {
+            '/check-in' => _page(const CheckInPage(), settings),
+            '/admin' => _page(const AdminPage(), settings),
+            '/host' => _page(const HostPage(), settings),
+            _ => _page(const LandingPage(), settings),
+          };
+        },
+      ),
+    );
+  }
+
+  Route<void> _page(Widget child, RouteSettings settings) {
+    return PageRouteBuilder<void>(
+      settings: settings,
+      pageBuilder: (_, _, _) => child,
+      transitionsBuilder: (_, animation, _, child) {
+        return FadeTransition(
+          opacity: animation,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, 0.016),
+              end: Offset.zero,
+            ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic)),
+            child: child,
+          ),
+        );
+      },
+    );
+  }
+}
+
+// ============================================================
+//  TEMA  (dulu: lib/theme/app_theme.dart)
+// ============================================================
+
+class AppColors {
+  static const ink = Color(0xFF0B1F24);
+  static const forest = Color(0xFF0F3D3A);
+  static const teal = Color(0xFF0F766E);
+  static const tealBright = Color(0xFF14B8A6);
+  static const gold = Color(0xFFC9A227);
+  static const goldSoft = Color(0xFFE8C96A);
+  static const cream = Color(0xFFF7F2E9);
+  static const mist = Color(0xFFEEF5F3);
+  static const paper = Color(0xFFFFFCF8);
+  static const muted = Color(0xFF5B6E6C);
+  static const line = Color(0xFFD7E3DF);
+  static const waiting = Color(0xFFB45309);
+  static const accepted = Color(0xFF0F766E);
+  static const done = Color(0xFF475569);
+}
+
+class AppTheme {
+  static ThemeData light() {
+    final base = ThemeData(
+      useMaterial3: true,
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: AppColors.teal,
+        brightness: Brightness.light,
+        surface: AppColors.paper,
+      ),
+    );
+
+    final text = GoogleFonts.plusJakartaSansTextTheme(base.textTheme).apply(
+      bodyColor: AppColors.ink,
+      displayColor: AppColors.ink,
+    );
+
+    return base.copyWith(
+      scaffoldBackgroundColor: AppColors.cream,
+      textTheme: text,
+      appBarTheme: AppBarTheme(
+        backgroundColor: AppColors.paper,
+        foregroundColor: AppColors.ink,
+        elevation: 0,
+        titleTextStyle: GoogleFonts.plusJakartaSans(
+          fontWeight: FontWeight.w700,
+          fontSize: 18,
+          color: AppColors.ink,
+        ),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: Colors.white,
+        hintStyle: TextStyle(color: AppColors.muted.withValues(alpha: 0.8)),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: const BorderSide(color: AppColors.line),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: const BorderSide(color: AppColors.line),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: const BorderSide(color: AppColors.teal, width: 1.6),
+        ),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+      ),
+      elevatedButtonTheme: ElevatedButtonThemeData(
+        style: ElevatedButton.styleFrom(
+          backgroundColor: AppColors.ink,
+          foregroundColor: Colors.white,
+          elevation: 0,
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          textStyle: GoogleFonts.plusJakartaSans(
+            fontWeight: FontWeight.w700,
+            fontSize: 15,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ============================================================
+//  MODEL  (dulu: lib/models/models.dart)
+// ============================================================
+
+enum GuestStatus { waiting, accepted, completed }
+
+enum VisitPurpose { meeting, vendor, interview, visit, document }
+
+class Host {
+  const Host({
+    required this.id,
+    required this.name,
+    required this.role,
+    required this.department,
+  });
+
+  final String id;
+  final String name;
+  final String role;
+  final String department;
+
+  String get initials {
+    final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+    if (parts.isEmpty) return '?';
+    String letter(String s) => s.substring(0, 1).toUpperCase();
+    if (parts.length == 1) return letter(parts.first);
+    return letter(parts.first) + letter(parts.last);
+  }
+}
+
+class Guest {
+  Guest({
+    required this.id,
+    required this.passCode,
+    required this.name,
+    required this.company,
+    required this.phone,
+    required this.purpose,
+    required this.host,
+    required this.checkInAt,
+    this.note = '',
+    this.status = GuestStatus.waiting,
+    this.acceptedAt,
+    this.completedAt,
+  });
+
+  final String id;
+  final String passCode;
+  final String name;
+  final String company;
+  final String phone;
+  final VisitPurpose purpose;
+  final Host host;
+  final DateTime checkInAt;
+  final String note;
+  GuestStatus status;
+  DateTime? acceptedAt;
+  DateTime? completedAt;
+
+  Guest copy() {
+    return Guest(
+      id: id,
+      passCode: passCode,
+      name: name,
+      company: company,
+      phone: phone,
+      purpose: purpose,
+      host: host,
+      checkInAt: checkInAt,
+      note: note,
+      status: status,
+      acceptedAt: acceptedAt,
+      completedAt: completedAt,
+    );
+  }
+}
+
+class HostAlert {
+  HostAlert({
+    required this.id,
+    required this.host,
+    required this.guest,
+    required this.message,
+    required this.createdAt,
+    this.read = false,
+  });
+
+  final String id;
+  final Host host;
+  final Guest guest;
+  final String message;
+  final DateTime createdAt;
+  bool read;
+}
+
+extension VisitPurposeLabel on VisitPurpose {
+  String get label => switch (this) {
+        VisitPurpose.meeting => 'Meeting bisnis',
+        VisitPurpose.vendor => 'Vendor / supplier',
+        VisitPurpose.interview => 'Interview / HR',
+        VisitPurpose.visit => 'Kunjungan perusahaan',
+        VisitPurpose.document => 'Pengiriman dokumen',
+      };
+}
+
+extension GuestStatusLabel on GuestStatus {
+  String get label => switch (this) {
+        GuestStatus.waiting => 'Menunggu',
+        GuestStatus.accepted => 'Diterima',
+        GuestStatus.completed => 'Selesai',
+      };
+}
+
+// ============================================================
+//  DATA DEMO  (dulu: lib/data/demo_data.dart)
+// ============================================================
+
+class DemoData {
+  static const companyName = 'PT Harmoni Nusantara';
+  static const lobbyName = 'Lobby Utama · Lantai 1';
+
+  static const hosts = <Host>[
+    Host(
+      id: 'h1',
+      name: 'Budi Santoso',
+      role: 'Direktur Operasional',
+      department: 'Direksi',
+    ),
+    Host(
+      id: 'h2',
+      name: 'Maya Putri',
+      role: 'Head of People',
+      department: 'Human Capital',
+    ),
+    Host(
+      id: 'h3',
+      name: 'Andi Wijaya',
+      role: 'Finance Manager',
+      department: 'Keuangan',
+    ),
+    Host(
+      id: 'h4',
+      name: 'Rina Kusuma',
+      role: 'Brand Lead',
+      department: 'Marketing',
+    ),
+    Host(
+      id: 'h5',
+      name: 'Dimas Prasetyo',
+      role: 'Procurement Lead',
+      department: 'Pengadaan',
+    ),
+  ];
+
+  static Host hostById(String id) => hosts.firstWhere((h) => h.id == id);
+}
+
+// ============================================================
+//  STATE (GuestStore & GuestScope)  (dulu: lib/state/guest_store.dart)
+// ============================================================
+
+class GuestStore extends ChangeNotifier {
+  GuestStore() {
+    _seed();
+  }
+
+  static const _uuid = Uuid();
+
+  final List<Guest> _guests = [];
+  final List<HostAlert> _alerts = [];
+  int _passSeq = 18;
+
+  List<Guest> get guests => List.unmodifiable(
+        [..._guests]..sort((a, b) => b.checkInAt.compareTo(a.checkInAt)),
+      );
+
+  List<HostAlert> get alerts => List.unmodifiable(
+        [..._alerts]..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
+      );
+
+  int get unreadAlerts => _alerts.where((a) => !a.read).length;
+
+  bool _isToday(DateTime d) {
+    final n = DateTime.now();
+    return d.year == n.year && d.month == n.month && d.day == n.day;
+  }
+
+  List<Guest> get today => guests.where((g) => _isToday(g.checkInAt)).toList();
+
+  int countBy(GuestStatus status) =>
+      today.where((g) => g.status == status).length;
+
+  List<Guest> forHost(String hostId) =>
+      today.where((g) => g.host.id == hostId).toList();
+
+  List<HostAlert> alertsFor(String hostId) =>
+      alerts.where((a) => a.host.id == hostId).toList();
+
+  List<Guest> filtered({String query = '', GuestStatus? status}) {
+    final q = query.trim().toLowerCase();
+    return today.where((g) {
+      if (status != null && g.status != status) return false;
+      if (q.isEmpty) return true;
+      return g.name.toLowerCase().contains(q) ||
+          g.company.toLowerCase().contains(q) ||
+          g.passCode.toLowerCase().contains(q) ||
+          g.host.name.toLowerCase().contains(q) ||
+          g.purpose.label.toLowerCase().contains(q);
+    }).toList();
+  }
+
+  Guest? byId(String id) {
+    for (final g in _guests) {
+      if (g.id == id) return g;
+    }
+    return null;
+  }
+
+  Guest checkIn({
+    required String name,
+    required String company,
+    required String phone,
+    required VisitPurpose purpose,
+    required Host host,
+    String note = '',
+  }) {
+    _passSeq += 1;
+    final guest = Guest(
+      id: _uuid.v4(),
+      passCode: 'GF-${_passSeq.toString().padLeft(3, '0')}',
+      name: name.trim(),
+      company: company.trim(),
+      phone: phone.trim(),
+      purpose: purpose,
+      host: host,
+      checkInAt: DateTime.now(),
+      note: note.trim(),
+    );
+    _guests.insert(0, guest);
+    _alerts.insert(
+      0,
+      HostAlert(
+        id: _uuid.v4(),
+        host: host,
+        guest: guest,
+        message:
+            '${guest.name} dari ${guest.company} sudah tiba di lobby dan menunggu Anda. Tujuan: ${guest.purpose.label}.',
+        createdAt: DateTime.now(),
+      ),
+    );
+    notifyListeners();
+    return guest;
+  }
+
+  void accept(String id) {
+    final guest = byId(id);
+    if (guest == null || guest.status != GuestStatus.waiting) return;
+    guest.status = GuestStatus.accepted;
+    guest.acceptedAt = DateTime.now();
+    _alerts.insert(
+      0,
+      HostAlert(
+        id: _uuid.v4(),
+        host: guest.host,
+        guest: guest,
+        message:
+            'Resepsionis sudah menerima ${guest.name}. Tamu siap diantar / dipersilakan masuk.',
+        createdAt: DateTime.now(),
+      ),
+    );
+    notifyListeners();
+  }
+
+  void complete(String id) {
+    final guest = byId(id);
+    if (guest == null || guest.status == GuestStatus.completed) return;
+    if (guest.status == GuestStatus.waiting) {
+      guest.acceptedAt = DateTime.now();
+    }
+    guest.status = GuestStatus.completed;
+    guest.completedAt = DateTime.now();
+    notifyListeners();
+  }
+
+  void markAlertRead(String id) {
+    for (final a in _alerts) {
+      if (a.id == id) a.read = true;
+    }
+    notifyListeners();
+  }
+
+  void markAllRead() {
+    for (final a in _alerts) {
+      a.read = true;
+    }
+    notifyListeners();
+  }
+
+  void _seed() {
+    final now = DateTime.now();
+    DateTime t(int h, int m) => DateTime(now.year, now.month, now.day, h, m);
+
+    void add({
+      required String name,
+      required String company,
+      required String phone,
+      required VisitPurpose purpose,
+      required String hostId,
+      required DateTime at,
+      required GuestStatus status,
+    }) {
+      _passSeq += 1;
+      final host = DemoData.hostById(hostId);
+      final g = Guest(
+        id: _uuid.v4(),
+        passCode: 'GF-${_passSeq.toString().padLeft(3, '0')}',
+        name: name,
+        company: company,
+        phone: phone,
+        purpose: purpose,
+        host: host,
+        checkInAt: at,
+        status: status,
+        acceptedAt: status == GuestStatus.waiting ? null : at.add(const Duration(minutes: 4)),
+        completedAt: status == GuestStatus.completed
+            ? at.add(const Duration(minutes: 42))
+            : null,
+      );
+      _guests.add(g);
+    }
+
+    add(
+      name: 'Sari Lestari',
+      company: 'PT Astra International',
+      phone: '0812-1100-2211',
+      purpose: VisitPurpose.meeting,
+      hostId: 'h1',
+      at: t(8, 42),
+      status: GuestStatus.completed,
+    );
+    add(
+      name: 'Farhan Malik',
+      company: 'Bank Mandiri',
+      phone: '0813-4455-7788',
+      purpose: VisitPurpose.document,
+      hostId: 'h3',
+      at: t(9, 15),
+      status: GuestStatus.completed,
+    );
+    add(
+      name: 'Nadia Rahma',
+      company: 'GoTo Group',
+      phone: '0821-9000-3344',
+      purpose: VisitPurpose.interview,
+      hostId: 'h2',
+      at: t(10, 05),
+      status: GuestStatus.accepted,
+    );
+    add(
+      name: 'Kevin Pratama',
+      company: 'Telkom Indonesia',
+      phone: '0817-2211-0099',
+      purpose: VisitPurpose.vendor,
+      hostId: 'h5',
+      at: t(10, 48),
+      status: GuestStatus.accepted,
+    );
+    add(
+      name: 'Ayu Wulandari',
+      company: 'Unilever Indonesia',
+      phone: '0857-3344-5566',
+      purpose: VisitPurpose.visit,
+      hostId: 'h4',
+      at: t(11, 20),
+      status: GuestStatus.waiting,
+    );
+
+    for (final g in _guests.where((g) => g.status != GuestStatus.completed)) {
+      _alerts.add(
+        HostAlert(
+          id: _uuid.v4(),
+          host: g.host,
+          guest: g,
+          message: g.status == GuestStatus.waiting
+              ? '${g.name} dari ${g.company} sudah tiba di lobby dan menunggu Anda. Tujuan: ${g.purpose.label}.'
+              : 'Resepsionis sudah menerima ${g.name}. Tamu siap diantar / dipersilakan masuk.',
+          createdAt: g.checkInAt.add(const Duration(minutes: 1)),
+          read: g.status != GuestStatus.waiting,
+        ),
+      );
+    }
+  }
+}
+
+class GuestScope extends InheritedNotifier<GuestStore> {
+  const GuestScope({
+    super.key,
+    required GuestStore store,
+    required super.child,
+  }) : super(notifier: store);
+
+  static GuestStore of(BuildContext context) {
+    final scope = context.dependOnInheritedWidgetOfExactType<GuestScope>();
+    assert(scope != null, 'GuestScope tidak ditemukan');
+    return scope!.notifier!;
+  }
+}
+
+// ============================================================
+//  WIDGET BERSAMA  (dulu: lib/widgets/ui.dart)
+// ============================================================
+
+class BrandMark extends StatelessWidget {
+  const BrandMark({
+    super.key,
+    this.light = false,
+    this.compact = false,
+  });
+
+  final bool light;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = light ? Colors.white : AppColors.ink;
+    final sub = light ? Colors.white70 : AppColors.muted;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: compact ? 34 : 40,
+          height: compact ? 34 : 40,
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [AppColors.teal, AppColors.forest],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: const Icon(Icons.apartment_rounded, color: Colors.white, size: 20),
+        ),
+        const SizedBox(width: 10),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'GuestFlow',
+              style: GoogleFonts.plusJakartaSans(
+                fontWeight: FontWeight.w800,
+                fontSize: compact ? 16 : 18,
+                color: title,
+                letterSpacing: -0.4,
+              ),
+            ),
+            if (!compact)
+              Text(
+                'Penerimaan tamu digital',
+                style: TextStyle(fontSize: 11, color: sub, height: 1.1),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class StatusChip extends StatelessWidget {
+  const StatusChip({super.key, required this.status});
+
+  final GuestStatus status;
+
+  @override
+  Widget build(BuildContext context) {
+    final (color, bg) = switch (status) {
+      GuestStatus.waiting => (AppColors.waiting, const Color(0xFFFFF1D6)),
+      GuestStatus.accepted => (AppColors.accepted, const Color(0xFFD9F3EE)),
+      GuestStatus.completed => (AppColors.done, const Color(0xFFE8EDF2)),
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        status.label,
+        style: TextStyle(
+          color: color,
+          fontWeight: FontWeight.w700,
+          fontSize: 12,
+        ),
+      ),
+    );
+  }
+}
+
+class GlowButton extends StatelessWidget {
+  const GlowButton({
+    super.key,
+    required this.label,
+    required this.onTap,
+    this.icon,
+    this.filled = true,
+    this.enabled = true,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+  final IconData? icon;
+  final bool filled;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    return Opacity(
+      opacity: enabled ? 1 : 0.45,
+      child: Material(
+        color: filled ? AppColors.ink : Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          onTap: enabled ? onTap : null,
+          borderRadius: BorderRadius.circular(16),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(16),
+              border: filled ? null : Border.all(color: AppColors.line),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (icon != null) ...[
+                  Icon(icon, size: 18, color: filled ? Colors.white : AppColors.ink),
+                  const SizedBox(width: 8),
+                ],
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: filled ? Colors.white : AppColors.ink,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SurfaceCard extends StatelessWidget {
+  const SurfaceCard({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.all(22),
+    this.color,
+  });
+
+  final Widget child;
+  final EdgeInsets padding;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: color ?? Colors.white,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: AppColors.line.withValues(alpha: 0.8)),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.ink.withValues(alpha: 0.05),
+            blurRadius: 24,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: child,
+    );
+  }
+}
+
+class TimeLabel extends StatelessWidget {
+  const TimeLabel({super.key, required this.time});
+
+  final DateTime time;
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(
+      DateFormat('HH.mm').format(time),
+      style: const TextStyle(
+        fontWeight: FontWeight.w700,
+        fontFeatures: [FontFeature.tabularFigures()],
+      ),
+    );
+  }
+}
+
+class AppShell extends StatelessWidget {
+  const AppShell({
+    super.key,
+    required this.child,
+    this.dark = false,
+  });
+
+  final Widget child;
+  final bool dark;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: dark ? AppColors.ink : AppColors.cream,
+      body: Column(
+        children: [
+          _TopBar(dark: dark),
+          Expanded(child: child),
+        ],
+      ),
+    );
+  }
+}
+
+class _TopBar extends StatelessWidget {
+  const _TopBar({required this.dark});
+
+  final bool dark;
+
+  @override
+  Widget build(BuildContext context) {
+    final route = ModalRoute.of(context)?.settings.name ?? '/';
+    Widget link(String label, String to) {
+      final active = route == to;
+      return TextButton(
+        onPressed: () {
+          if (route != to) Navigator.pushReplacementNamed(context, to);
+        },
+        child: Text(
+          label,
+          style: TextStyle(
+            color: dark
+                ? (active ? AppColors.goldSoft : Colors.white70)
+                : (active ? AppColors.teal : AppColors.muted),
+            fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      decoration: BoxDecoration(
+        color: dark ? const Color(0xFF0E2A2A) : AppColors.paper.withValues(alpha: 0.92),
+        border: Border(
+          bottom: BorderSide(
+            color: dark ? Colors.white10 : AppColors.line,
+          ),
+        ),
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: LayoutBuilder(
+          builder: (context, c) {
+            final wide = c.maxWidth > 760;
+            return Row(
+              children: [
+                InkWell(
+                  onTap: () => Navigator.pushReplacementNamed(context, '/'),
+                  child: BrandMark(light: dark, compact: !wide),
+                ),
+                const Spacer(),
+                if (wide) ...[
+                  link('Beranda', '/'),
+                  link('Check-in Tamu', '/check-in'),
+                  link('Admin Lobby', '/admin'),
+                  link('Karyawan', '/host'),
+                  const SizedBox(width: 8),
+                ] else
+                  PopupMenuButton<String>(
+                    tooltip: 'Menu',
+                    onSelected: (to) {
+                      if (route != to) Navigator.pushReplacementNamed(context, to);
+                    },
+                    itemBuilder: (context) => const [
+                      PopupMenuItem(value: '/', child: Text('Beranda')),
+                      PopupMenuItem(value: '/check-in', child: Text('Check-in Tamu')),
+                      PopupMenuItem(value: '/admin', child: Text('Admin Lobby')),
+                      PopupMenuItem(value: '/host', child: Text('Notifikasi Karyawan')),
+                    ],
+                    icon: Icon(Icons.menu_rounded, color: dark ? Colors.white : AppColors.ink),
+                  ),
+                OutlinedButton.icon(
+                  onPressed: () => Navigator.pushReplacementNamed(context, '/admin'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: dark ? Colors.white : AppColors.ink,
+                    side: BorderSide(color: dark ? Colors.white24 : AppColors.line),
+                  ),
+                  icon: const Icon(Icons.admin_panel_settings_outlined, size: 18),
+                  label: Text(wide ? 'Monitor Admin' : 'Admin'),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class PassCodeBadge extends StatelessWidget {
+  const PassCodeBadge({super.key, required this.code, this.large = false});
+
+  final String code;
+  final bool large;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: EdgeInsets.symmetric(horizontal: large ? 16 : 10, vertical: large ? 8 : 4),
+      decoration: BoxDecoration(
+        color: AppColors.ink,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        code,
+        style: GoogleFonts.jetBrainsMono(
+          color: AppColors.goldSoft,
+          fontWeight: FontWeight.w700,
+          fontSize: large ? 18 : 12,
+          letterSpacing: 1.2,
+        ),
+      ),
+    );
+  }
+}
+
+// ============================================================
+//  HALAMAN: LANDING  (dulu: lib/screens/landing_page.dart)
+// ============================================================
+
+class LandingPage extends StatelessWidget {
+  const LandingPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final store = GuestScope.of(context);
+    final wide = MediaQuery.sizeOf(context).width > 980;
+
+    return AppShell(
+      child: ListView(
+        padding: EdgeInsets.zero,
+        children: [
+          _Hero(wide: wide, todayCount: store.today.length),
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: wide ? 48 : 18, vertical: 28),
+            child: Column(
+              children: [
+                _ProblemSection(wide: wide),
+                const SizedBox(height: 36),
+                _Compare(wide: wide),
+                const SizedBox(height: 36),
+                _HowItWorks(wide: wide),
+                const SizedBox(height: 36),
+                _LiveStrip(store: store),
+                const SizedBox(height: 36),
+                const _CtaBand(),
+                const SizedBox(height: 28),
+                Text(
+                  'Demo event kampus · ${DemoData.companyName}',
+                  style: const TextStyle(color: AppColors.muted, fontSize: 12),
+                ),
+                const SizedBox(height: 18),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Hero extends StatelessWidget {
+  const _Hero({required this.wide, required this.todayCount});
+
+  final bool wide;
+  final int todayCount;
+
+  @override
+  Widget build(BuildContext context) {
+    final copy = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: AppColors.gold.withValues(alpha: 0.15),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: AppColors.gold.withValues(alpha: 0.4)),
+          ),
+          child: const Text(
+            'Solusi lobby modern untuk perusahaan',
+            style: TextStyle(
+              color: Color(0xFF8A6A12),
+              fontWeight: FontWeight.w700,
+              fontSize: 12,
+            ),
+          ),
+        ),
+        const SizedBox(height: 18),
+        Text(
+          'Tamu datang.\nData rapi.\nOrang yang dituju langsung tahu.',
+          style: GoogleFonts.plusJakartaSans(
+            fontSize: wide ? 48 : 34,
+            height: 1.08,
+            fontWeight: FontWeight.w800,
+            color: Colors.white,
+            letterSpacing: -1.2,
+          ),
+        ),
+        const SizedBox(height: 16),
+        const Text(
+          'GuestFlow mengganti buku tamu dan spreadsheet terpisah dengan check-in digital, rekap otomatis, dan notifikasi ke karyawan — dalam hitungan detik.',
+          style: TextStyle(color: Colors.white70, fontSize: 16, height: 1.5),
+        ),
+        const SizedBox(height: 24),
+        Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          children: [
+            GlowButton(
+              label: 'Coba check-in tamu',
+              icon: Icons.how_to_reg_rounded,
+              onTap: () => Navigator.pushReplacementNamed(context, '/check-in'),
+            ),
+            GlowButton(
+              label: 'Lihat dashboard admin',
+              filled: false,
+              icon: Icons.insights_outlined,
+              onTap: () => Navigator.pushReplacementNamed(context, '/admin'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 22),
+        Wrap(
+          spacing: 18,
+          runSpacing: 8,
+          children: [
+            _Metric(value: '$todayCount', label: 'Tamu hari ini'),
+            const _Metric(value: '< 30 dtk', label: 'Waktu registrasi'),
+            const _Metric(value: '3 peran', label: 'Tamu · Admin · Karyawan'),
+          ],
+        ),
+      ],
+    );
+
+    final preview = const _LobbyPreview();
+
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.fromLTRB(wide ? 48 : 18, 28, wide ? 48 : 18, 36),
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          colors: [Color(0xFF071A1C), Color(0xFF0F3D3A), Color(0xFF134E4A)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+      ),
+      child: wide
+          ? Row(
+              children: [
+                Expanded(flex: 6, child: copy),
+                const SizedBox(width: 36),
+                Expanded(flex: 5, child: preview),
+              ],
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                copy,
+                const SizedBox(height: 28),
+                preview,
+              ],
+            ),
+    );
+  }
+}
+
+class _Metric extends StatelessWidget {
+  const _Metric({required this.value, required this.label});
+  final String value;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          value,
+          style: GoogleFonts.plusJakartaSans(
+            color: AppColors.goldSoft,
+            fontWeight: FontWeight.w800,
+            fontSize: 22,
+          ),
+        ),
+        Text(label, style: const TextStyle(color: Colors.white60, fontSize: 12)),
+      ],
+    );
+  }
+}
+
+class _LobbyPreview extends StatelessWidget {
+  const _LobbyPreview();
+
+  @override
+  Widget build(BuildContext context) {
+    return SurfaceCard(
+      color: const Color(0xFF102C2C),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Text(
+                DemoData.companyName,
+                style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+              ),
+              const Spacer(),
+              Container(
+                width: 8,
+                height: 8,
+                decoration: const BoxDecoration(
+                  color: Color(0xFF34D399),
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 6),
+              const Text('Lobby live', style: TextStyle(color: Colors.white70, fontSize: 12)),
+            ],
+          ),
+          const SizedBox(height: 6),
+          const Text(DemoData.lobbyName, style: TextStyle(color: Colors.white54, fontSize: 12)),
+          const SizedBox(height: 18),
+          _row('GF-022', 'Ayu Wulandari', 'Menunggu Rina'),
+          const SizedBox(height: 8),
+          _row('GF-021', 'Kevin Pratama', 'Diterima Dimas'),
+          const SizedBox(height: 8),
+          _row('GF-020', 'Nadia Rahma', 'Menuju HR'),
+          const SizedBox(height: 16),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AppColors.gold.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: const Text(
+              'Notifikasi terkirim ke Rina Kusuma: tamu dari Unilever sudah tiba.',
+              style: TextStyle(color: AppColors.goldSoft, fontSize: 12, height: 1.4),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _row(String code, String name, String sub) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.05),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          PassCodeBadge(code: code),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                Text(sub, style: const TextStyle(color: Colors.white54, fontSize: 11)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ProblemSection extends StatelessWidget {
+  const _ProblemSection({required this.wide});
+  final bool wide;
+
+  @override
+  Widget build(BuildContext context) {
+    final cards = [
+      const _ProblemCard(
+        no: '01',
+        title: 'Antrean saat registrasi',
+        problem:
+            'Tamu masih mengisi buku tamu secara manual, sehingga proses penerimaan menjadi lambat.',
+        solution:
+            'Form digital 3 langkah. Tamu selesai check-in di bawah 30 detik, tanpa antrean di meja resepsionis.',
+        icon: Icons.timer_outlined,
+      ),
+      const _ProblemCard(
+        no: '02',
+        title: 'Data tamu tidak terorganisasi',
+        problem:
+            'Pencatatan di buku atau spreadsheet terpisah membuat data sulit dicari dan direkap.',
+        solution:
+            'Satu dashboard: cari nama, filter status, lihat rekap hari ini. Admin bisa memantau seluruh alur.',
+        icon: Icons.folder_off_outlined,
+      ),
+      const _ProblemCard(
+        no: '03',
+        title: 'Kedatangan tidak tersampaikan',
+        problem:
+            'Karyawan yang dituju belum tentu mengetahui bahwa tamunya sudah tiba.',
+        solution:
+            'Saat tamu submit, notifikasi langsung masuk ke panel karyawan yang diundang.',
+        icon: Icons.notifications_off_outlined,
+      ),
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Problem yang sering terjadi di lobby perusahaan',
+          style: GoogleFonts.plusJakartaSans(
+            fontSize: 28,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.6,
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'GuestFlow dirancang persis untuk tiga titik nyeri ini — dan bisa Anda peragakan langsung ke tamu event.',
+          style: TextStyle(color: AppColors.muted, height: 1.5),
+        ),
+        const SizedBox(height: 20),
+        if (wide)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (var i = 0; i < cards.length; i++) ...[
+                if (i > 0) const SizedBox(width: 16),
+                Expanded(child: cards[i]),
+              ],
+            ],
+          )
+        else
+          Column(
+            children: [
+              for (final c in cards) ...[c, const SizedBox(height: 12)],
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+class _ProblemCard extends StatelessWidget {
+  const _ProblemCard({
+    required this.no,
+    required this.title,
+    required this.problem,
+    required this.solution,
+    required this.icon,
+  });
+
+  final String no;
+  final String title;
+  final String problem;
+  final String solution;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return SurfaceCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(no, style: const TextStyle(color: AppColors.gold, fontWeight: FontWeight.w800)),
+              const Spacer(),
+              Icon(icon, color: AppColors.teal),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18)),
+          const SizedBox(height: 8),
+          Text(problem, style: const TextStyle(color: AppColors.muted, height: 1.45)),
+          const SizedBox(height: 14),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AppColors.mist,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Text(
+              'Solusi: $solution',
+              style: const TextStyle(height: 1.4, fontWeight: FontWeight.w600, fontSize: 13),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Compare extends StatelessWidget {
+  const _Compare({required this.wide});
+  final bool wide;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = const [
+      ('Waktu registrasi', '3–5 menit, antrean bolpoin', 'Di bawah 30 detik'),
+      ('Pencarian data', 'Buka buku / file Excel terpisah', 'Cari nama, kode, host secara instan'),
+      ('Kabar ke karyawan', 'Telepon atau chat manual', 'Notifikasi otomatis saat tamu tiba'),
+      ('Status kunjungan', 'Tidak terlihat', 'Menunggu, diterima, selesai — live'),
+      ('Rekap harian', 'Dihitung ulang malam hari', 'Dashboard terisi sendiri'),
+    ];
+
+    Widget col({
+      required String title,
+      required String Function((String, String, String)) pick,
+      required Color bg,
+      required Color fg,
+    }) {
+      return SurfaceCard(
+        color: bg,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: TextStyle(color: fg, fontWeight: FontWeight.w800, fontSize: 18)),
+            const SizedBox(height: 14),
+            for (final r in rows) ...[
+              Text(r.$1, style: TextStyle(color: fg.withValues(alpha: 0.6), fontSize: 11, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 2),
+              Text(pick(r), style: TextStyle(color: fg, fontWeight: FontWeight.w600, height: 1.35)),
+              const SizedBox(height: 12),
+            ],
+          ],
+        ),
+      );
+    }
+
+    final oldWay = col(
+      title: 'Buku tamu & spreadsheet',
+      pick: (r) => r.$2,
+      bg: Colors.white,
+      fg: AppColors.ink,
+    );
+    final newWay = col(
+      title: 'GuestFlow',
+      pick: (r) => r.$3,
+      bg: AppColors.ink,
+      fg: Colors.white,
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Alasan perusahaan langsung tertarik',
+          style: GoogleFonts.plusJakartaSans(
+            fontSize: 28,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.6,
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Bukan aplikasi rumit. Ini pengganti meja resepsionis yang lambat — dengan hasil yang bisa dilihat dalam satu demo.',
+          style: TextStyle(color: AppColors.muted, height: 1.5),
+        ),
+        const SizedBox(height: 18),
+        if (wide)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: oldWay),
+              const SizedBox(width: 16),
+              Expanded(child: newWay),
+            ],
+          )
+        else ...[
+          oldWay,
+          const SizedBox(height: 12),
+          newWay,
+        ],
+      ],
+    );
+  }
+}
+
+class _HowItWorks extends StatelessWidget {
+  const _HowItWorks({required this.wide});
+  final bool wide;
+
+  @override
+  Widget build(BuildContext context) {
+    final steps = const [
+      ('1', 'Tamu check-in', 'Isi nama, perusahaan, tujuan, dan orang yang ditemui.'),
+      ('2', 'Admin memantau', 'Resepsionis melihat antrean live, menerima tamu, dan merekap data.'),
+      ('3', 'Karyawan diberi tahu', 'Host mendapat notifikasi bahwa tamunya sudah tiba di lobby.'),
+    ];
+    return SurfaceCard(
+      color: AppColors.ink,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Alur demo 60 detik',
+            style: TextStyle(color: AppColors.goldSoft, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Peragakan dari pendaftaran sampai tamu diterima — tanpa sistem rumit.',
+            style: GoogleFonts.plusJakartaSans(
+              color: Colors.white,
+              fontSize: 24,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 20),
+          if (wide)
+            Row(
+              children: [
+                for (var i = 0; i < steps.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 12),
+                  Expanded(child: _step(steps[i])),
+                ],
+              ],
+            )
+          else
+            Column(
+              children: [
+                for (final s in steps) ...[_step(s), const SizedBox(height: 10)],
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _step((String, String, String) s) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.05),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          CircleAvatar(
+            radius: 14,
+            backgroundColor: AppColors.gold,
+            child: Text(s.$1, style: const TextStyle(color: AppColors.ink, fontWeight: FontWeight.w800)),
+          ),
+          const SizedBox(height: 10),
+          Text(s.$2, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 4),
+          Text(s.$3, style: const TextStyle(color: Colors.white60, height: 1.4, fontSize: 13)),
+        ],
+      ),
+    );
+  }
+}
+
+class _LiveStrip extends StatelessWidget {
+  const _LiveStrip({required this.store});
+  final GuestStore store;
+
+  @override
+  Widget build(BuildContext context) {
+    final items = store.today.take(5).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text(
+              'Aktivitas lobby hari ini',
+              style: GoogleFonts.plusJakartaSans(fontSize: 22, fontWeight: FontWeight.w800),
+            ),
+            const Spacer(),
+            TextButton(
+              onPressed: () => Navigator.pushReplacementNamed(context, '/admin'),
+              child: const Text('Buka rekap lengkap'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        ...items.map(
+          (g) => Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: SurfaceCard(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: Row(
+                children: [
+                  PassCodeBadge(code: g.passCode),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('${g.name} · ${g.company}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                        Text(
+                          'Bertemu ${g.host.name} · ${g.purpose.label}',
+                          style: const TextStyle(color: AppColors.muted, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  StatusChip(status: g.status),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _CtaBand extends StatelessWidget {
+  const _CtaBand();
+
+  @override
+  Widget build(BuildContext context) {
+    return SurfaceCard(
+      color: const Color(0xFF123C38),
+      child: LayoutBuilder(
+        builder: (context, c) {
+          final row = c.maxWidth > 640;
+          final text = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Siap diperagakan ke perusahaan tamu event.',
+                style: GoogleFonts.plusJakartaSans(
+                  color: Colors.white,
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Mulai dari sisi tamu, lalu buka dashboard admin untuk menerima dan memberi tahu karyawan.',
+                style: TextStyle(color: Colors.white70),
+              ),
+            ],
+          );
+          final actions = Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              GlowButton(
+                label: 'Mulai sebagai tamu',
+                onTap: () => Navigator.pushReplacementNamed(context, '/check-in'),
+              ),
+              GlowButton(
+                label: 'Masuk admin',
+                filled: false,
+                onTap: () => Navigator.pushReplacementNamed(context, '/admin'),
+              ),
+              GlowButton(
+                label: 'Panel karyawan',
+                filled: false,
+                onTap: () => Navigator.pushReplacementNamed(context, '/host'),
+              ),
+            ],
+          );
+          if (row) {
+            return Row(
+              children: [
+                Expanded(child: text),
+                actions,
+              ],
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [text, const SizedBox(height: 16), actions],
+          );
+        },
+      ),
+    );
+  }
+}
+
+// ============================================================
+//  HALAMAN: CHECK-IN  (dulu: lib/screens/check_in_page.dart)
+// ============================================================
+
+class CheckInPage extends StatefulWidget {
+  const CheckInPage({super.key});
+
+  @override
+  State<CheckInPage> createState() => _CheckInPageState();
+}
+
+class _CheckInPageState extends State<CheckInPage> {
+  final _form = GlobalKey<FormState>();
+  final _name = TextEditingController();
+  final _company = TextEditingController();
+  final _phone = TextEditingController();
+  final _note = TextEditingController();
+
+  int _step = 0;
+  VisitPurpose? _purpose;
+  Host? _host;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _company.dispose();
+    _phone.dispose();
+    _note.dispose();
+    super.dispose();
+  }
+
+  bool get _step1Ok => _purpose != null && _host != null;
+
+  void _next() {
+    if (_step == 0) {
+      if (!(_form.currentState?.validate() ?? false)) return;
+      setState(() => _step = 1);
+      return;
+    }
+    if (_step == 1) {
+      if (!_step1Ok) return;
+      setState(() => _step = 2);
+    }
+  }
+
+  void _submit() {
+    final store = GuestScope.of(context);
+    final guest = store.checkIn(
+      name: _name.text,
+      company: _company.text,
+      phone: _phone.text,
+      purpose: _purpose!,
+      host: _host!,
+      note: _note.text,
+    );
+    Navigator.pushReplacementNamed(context, '/ticket', arguments: guest.id);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final wide = MediaQuery.sizeOf(context).width > 980;
+
+    return AppShell(
+      child: ListView(
+        padding: EdgeInsets.symmetric(horizontal: wide ? 48 : 18, vertical: 24),
+        children: [
+          Text(
+            'Check-in tamu',
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: wide ? 36 : 28,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.8,
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Ganti buku tamu manual. Tiga langkah, kurang dari 30 detik, host langsung diberi tahu.',
+            style: TextStyle(color: AppColors.muted, height: 1.5),
+          ),
+          const SizedBox(height: 18),
+          _Stepper(step: _step),
+          const SizedBox(height: 18),
+          wide
+              ? Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 7, child: _formCard()),
+                    const SizedBox(width: 20),
+                    const Expanded(flex: 4, child: _SideHint()),
+                  ],
+                )
+              : Column(
+                  children: [
+                    _formCard(),
+                    const SizedBox(height: 16),
+                    const _SideHint(),
+                  ],
+                ),
+        ],
+      ),
+    );
+  }
+
+  Widget _formCard() {
+    return SurfaceCard(
+      child: Form(
+        key: _form,
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 280),
+          child: switch (_step) {
+            0 => _identity(),
+            1 => _visit(),
+            _ => _confirm(),
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _identity() {
+    return Column(
+      key: const ValueKey('identity'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const _StepTitle(
+          kicker: 'Langkah 1 dari 3',
+          title: 'Identitas tamu',
+          subtitle: 'Data ini tersimpan rapi dan bisa dicari kapan saja oleh admin.',
+        ),
+        const SizedBox(height: 18),
+        TextFormField(
+          controller: _name,
+          textInputAction: TextInputAction.next,
+          decoration: const InputDecoration(
+            labelText: 'Nama lengkap',
+            hintText: 'Contoh: Ayu Wulandari',
+          ),
+          validator: (v) => (v == null || v.trim().length < 3)
+              ? 'Masukkan nama lengkap'
+              : null,
+        ),
+        const SizedBox(height: 12),
+        TextFormField(
+          controller: _company,
+          textInputAction: TextInputAction.next,
+          decoration: const InputDecoration(
+            labelText: 'Perusahaan / instansi',
+            hintText: 'Contoh: Unilever Indonesia',
+          ),
+          validator: (v) =>
+              (v == null || v.trim().length < 2) ? 'Masukkan nama perusahaan' : null,
+        ),
+        const SizedBox(height: 12),
+        TextFormField(
+          controller: _phone,
+          keyboardType: TextInputType.phone,
+          decoration: const InputDecoration(
+            labelText: 'Nomor WhatsApp / telepon',
+            hintText: '08xxxxxxxxxx',
+          ),
+          validator: (v) =>
+              (v == null || v.trim().length < 8) ? 'Masukkan nomor yang bisa dihubungi' : null,
+        ),
+        const SizedBox(height: 22),
+        Align(
+          alignment: Alignment.centerRight,
+          child: GlowButton(
+            label: 'Lanjut pilih tujuan',
+            icon: Icons.arrow_forward_rounded,
+            onTap: _next,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _visit() {
+    return Column(
+      key: const ValueKey('visit'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const _StepTitle(
+          kicker: 'Langkah 2 dari 3',
+          title: 'Tujuan & orang yang ditemui',
+          subtitle: 'Pilih host. Notifikasi akan masuk ke panel karyawan tersebut.',
+        ),
+        const SizedBox(height: 16),
+        const Text('Tujuan kunjungan', style: TextStyle(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final p in VisitPurpose.values)
+              ChoiceChip(
+                selected: _purpose == p,
+                label: Text(p.label),
+                selectedColor: AppColors.mist,
+                onSelected: (_) => setState(() => _purpose = p),
+              ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        const Text('Bertemu dengan', style: TextStyle(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 10),
+        ...DemoData.hosts.map((h) {
+          final on = _host?.id == h.id;
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: InkWell(
+              onTap: () => setState(() => _host = h),
+              borderRadius: BorderRadius.circular(16),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: on ? AppColors.mist : Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: on ? AppColors.teal : AppColors.line,
+                    width: on ? 1.6 : 1,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    CircleAvatar(
+                      backgroundColor: AppColors.ink,
+                      child: Text(
+                        h.initials,
+                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(h.name, style: const TextStyle(fontWeight: FontWeight.w800)),
+                          Text(
+                            '${h.role} · ${h.department}',
+                            style: const TextStyle(color: AppColors.muted, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (on) const Icon(Icons.check_circle, color: AppColors.teal),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }),
+        const SizedBox(height: 8),
+        TextFormField(
+          controller: _note,
+          maxLines: 2,
+          decoration: const InputDecoration(
+            labelText: 'Catatan (opsional)',
+            hintText: 'Misalnya: membawa sampel produk / janji jam 14.00',
+          ),
+        ),
+        const SizedBox(height: 18),
+        Row(
+          children: [
+            TextButton(
+              onPressed: () => setState(() => _step = 0),
+              child: const Text('Kembali'),
+            ),
+            const Spacer(),
+            GlowButton(
+              label: 'Tinjau data',
+              icon: Icons.fact_check_outlined,
+              enabled: _step1Ok,
+              onTap: _next,
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _confirm() {
+    return Column(
+      key: const ValueKey('confirm'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const _StepTitle(
+          kicker: 'Langkah 3 dari 3',
+          title: 'Konfirmasi & kirim notifikasi',
+          subtitle: 'Setelah daftar, resepsionis melihat antrean dan host mendapat pemberitahuan.',
+        ),
+        const SizedBox(height: 16),
+        _kv('Nama', _name.text),
+        _kv('Perusahaan', _company.text),
+        _kv('Kontak', _phone.text),
+        _kv('Tujuan', _purpose?.label ?? '-'),
+        _kv('Bertemu', '${_host?.name} · ${_host?.department}'),
+        if (_note.text.trim().isNotEmpty) _kv('Catatan', _note.text.trim()),
+        const SizedBox(height: 16),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFFFFF7E0),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Text(
+            'Notifikasi akan dikirim ke ${_host?.name}: tamu dari ${_company.text} sudah tiba di ${DemoData.lobbyName}.',
+            style: const TextStyle(height: 1.4, fontWeight: FontWeight.w600),
+          ),
+        ),
+        const SizedBox(height: 20),
+        Row(
+          children: [
+            TextButton(
+              onPressed: () => setState(() => _step = 1),
+              child: const Text('Ubah'),
+            ),
+            const Spacer(),
+            GlowButton(
+              label: 'Daftar sekarang',
+              icon: Icons.verified_outlined,
+              onTap: _submit,
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _kv(String k, String v) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 110,
+            child: Text(k, style: const TextStyle(color: AppColors.muted)),
+          ),
+          Expanded(child: Text(v, style: const TextStyle(fontWeight: FontWeight.w700))),
+        ],
+      ),
+    );
+  }
+}
+
+class _StepTitle extends StatelessWidget {
+  const _StepTitle({required this.kicker, required this.title, required this.subtitle});
+  final String kicker;
+  final String title;
+  final String subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(kicker, style: const TextStyle(color: AppColors.teal, fontWeight: FontWeight.w800)),
+        const SizedBox(height: 4),
+        Text(title, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+        const SizedBox(height: 4),
+        Text(subtitle, style: const TextStyle(color: AppColors.muted, height: 1.4)),
+      ],
+    );
+  }
+}
+
+class _Stepper extends StatelessWidget {
+  const _Stepper({required this.step});
+  final int step;
+
+  @override
+  Widget build(BuildContext context) {
+    const labels = ['Identitas', 'Tujuan', 'Konfirmasi'];
+    return Row(
+      children: [
+        for (var i = 0; i < labels.length; i++) ...[
+          if (i > 0)
+            Expanded(
+              child: Container(
+                height: 2,
+                color: i <= step ? AppColors.teal : AppColors.line,
+              ),
+            ),
+          Column(
+            children: [
+              CircleAvatar(
+                radius: 14,
+                backgroundColor: i <= step ? AppColors.ink : AppColors.line,
+                child: Text(
+                  '${i + 1}',
+                  style: TextStyle(
+                    color: i <= step ? Colors.white : AppColors.muted,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                labels[i],
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: i <= step ? AppColors.ink : AppColors.muted,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _SideHint extends StatelessWidget {
+  const _SideHint();
+
+  @override
+  Widget build(BuildContext context) {
+    return SurfaceCard(
+      color: AppColors.ink,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Kenapa lebih cepat dari buku tamu?',
+            style: TextStyle(color: AppColors.goldSoft, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Tidak ada antrean bolpoin. Data langsung masuk dashboard admin.',
+            style: GoogleFonts.plusJakartaSans(
+              color: Colors.white,
+              fontWeight: FontWeight.w800,
+              fontSize: 20,
+              height: 1.25,
+            ),
+          ),
+          const SizedBox(height: 16),
+          _dot('Isi sekali, bisa dicari ulang kapan pun.'),
+          _dot('Orang yang dituju mendapat notifikasi instan.'),
+          _dot('Status menunggu → diterima → selesai terlihat live.'),
+          const SizedBox(height: 16),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.06),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: const Text(
+              'Tips demo: daftarkan diri Anda, lalu buka Admin Lobby dan Notifikasi Karyawan di tab lain.',
+              style: TextStyle(color: Colors.white70, height: 1.4, fontSize: 13),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _dot(String t) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.check_rounded, color: AppColors.goldSoft, size: 18),
+          const SizedBox(width: 8),
+          Expanded(child: Text(t, style: const TextStyle(color: Colors.white70, height: 1.35))),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================
+//  HALAMAN: TIKET  (dulu: lib/screens/ticket_page.dart)
+// ============================================================
+
+class TicketPage extends StatelessWidget {
+  const TicketPage({super.key, required this.guestId});
+
+  final String guestId;
+
+  @override
+  Widget build(BuildContext context) {
+    final store = GuestScope.of(context);
+    final guest = store.byId(guestId);
+    final wide = MediaQuery.sizeOf(context).width > 860;
+
+    if (guest == null) {
+      return AppShell(
+        child: Center(
+          child: SurfaceCard(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Tiket tidak ditemukan', style: TextStyle(fontWeight: FontWeight.w800)),
+                const SizedBox(height: 8),
+                const Text('Silakan check-in ulang dari halaman tamu.'),
+                const SizedBox(height: 16),
+                GlowButton(
+                  label: 'Ke check-in',
+                  onTap: () => Navigator.pushReplacementNamed(context, '/check-in'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    final message = switch (guest.status) {
+      GuestStatus.waiting =>
+        '${guest.host.name} sudah diberi tahu. Mohon menunggu di ${DemoData.lobbyName}.',
+      GuestStatus.accepted =>
+        'Anda sudah diterima. Silakan menemui ${guest.host.name} / ikuti arahan resepsionis.',
+      GuestStatus.completed => 'Kunjungan selesai. Terima kasih telah berkunjung ke ${DemoData.companyName}.',
+    };
+
+    return AppShell(
+      child: ListView(
+        padding: EdgeInsets.symmetric(horizontal: wide ? 48 : 18, vertical: 24),
+        children: [
+          Text(
+            'Tiket kunjungan',
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: 32,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.7,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(message, style: const TextStyle(color: AppColors.muted, height: 1.5)),
+          const SizedBox(height: 20),
+          wide
+              ? Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 6, child: _Pass(guest: guest)),
+                    const SizedBox(width: 18),
+                    Expanded(flex: 5, child: _Timeline(guest: guest)),
+                  ],
+                )
+              : Column(
+                  children: [
+                    _Pass(guest: guest),
+                    const SizedBox(height: 16),
+                    _Timeline(guest: guest),
+                  ],
+                ),
+          const SizedBox(height: 18),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              GlowButton(
+                label: 'Lihat antrean admin',
+                filled: false,
+                icon: Icons.dashboard_outlined,
+                onTap: () => Navigator.pushReplacementNamed(context, '/admin'),
+              ),
+              GlowButton(
+                label: 'Daftar tamu lain',
+                onTap: () => Navigator.pushReplacementNamed(context, '/check-in'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Pass extends StatelessWidget {
+  const _Pass({required this.guest});
+  final Guest guest;
+
+  @override
+  Widget build(BuildContext context) {
+    return SurfaceCard(
+      color: AppColors.ink,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                DemoData.companyName,
+                style: const TextStyle(color: Colors.white70, fontWeight: FontWeight.w600),
+              ),
+              const Spacer(),
+              StatusChip(status: guest.status),
+            ],
+          ),
+          const SizedBox(height: 18),
+          const Text('KODE TAMU', style: TextStyle(color: Colors.white54, fontSize: 11, letterSpacing: 1.4)),
+          const SizedBox(height: 6),
+          PassCodeBadge(code: guest.passCode, large: true),
+          const SizedBox(height: 22),
+          Text(
+            guest.name,
+            style: GoogleFonts.plusJakartaSans(
+              color: Colors.white,
+              fontSize: 28,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          Text(guest.company, style: const TextStyle(color: AppColors.goldSoft, fontSize: 16)),
+          const SizedBox(height: 18),
+          _line(Icons.flag_outlined, guest.purpose.label),
+          _line(Icons.person_outline, '${guest.host.name} · ${guest.host.department}'),
+          _line(Icons.schedule, DateFormat('HH.mm').format(guest.checkInAt)),
+          _line(Icons.place_outlined, DemoData.lobbyName),
+        ],
+      ),
+    );
+  }
+
+  Widget _line(IconData icon, String text) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          Icon(icon, color: Colors.white54, size: 18),
+          const SizedBox(width: 8),
+          Expanded(child: Text(text, style: const TextStyle(color: Colors.white70))),
+        ],
+      ),
+    );
+  }
+}
+
+class _Timeline extends StatelessWidget {
+  const _Timeline({required this.guest});
+  final Guest guest;
+
+  @override
+  Widget build(BuildContext context) {
+    return SurfaceCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Status kunjungan', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18)),
+          const SizedBox(height: 16),
+          _item('Check-in selesai', true, DateFormat('HH.mm').format(guest.checkInAt)),
+          _item(
+            'Host diberi tahu',
+            true,
+            'Notifikasi ke ${guest.host.name}',
+          ),
+          _item(
+            'Diterima resepsionis',
+            guest.status != GuestStatus.waiting,
+            guest.acceptedAt == null ? 'Menunggu' : DateFormat('HH.mm').format(guest.acceptedAt!),
+          ),
+          _item(
+            'Kunjungan selesai',
+            guest.status == GuestStatus.completed,
+            guest.completedAt == null ? 'Belum' : DateFormat('HH.mm').format(guest.completedAt!),
+          ),
+          if (guest.status == GuestStatus.waiting) ...[
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFF1D6),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: const Text(
+                'Anda dalam antrean. Admin bisa menekan “Terima” agar status berubah di layar ini.',
+                style: TextStyle(height: 1.4, fontWeight: FontWeight.w600, fontSize: 13),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _item(String title, bool done, String sub) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        children: [
+          Icon(
+            done ? Icons.check_circle : Icons.radio_button_unchecked,
+            color: done ? AppColors.teal : AppColors.line,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: TextStyle(fontWeight: FontWeight.w700, color: done ? AppColors.ink : AppColors.muted)),
+                Text(sub, style: const TextStyle(color: AppColors.muted, fontSize: 12)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================
+//  HALAMAN: KARYAWAN (HOST)  (dulu: lib/screens/host_page.dart)
+// ============================================================
+
+class HostPage extends StatefulWidget {
+  const HostPage({super.key});
+
+  @override
+  State<HostPage> createState() => _HostPageState();
+}
+
+class _HostPageState extends State<HostPage> {
+  String hostId = DemoData.hosts.first.id;
+
+  @override
+  Widget build(BuildContext context) {
+    final store = GuestScope.of(context);
+    final host = DemoData.hostById(hostId);
+    final inbox = store.alertsFor(hostId);
+    final mine = store.forHost(hostId);
+    final wide = MediaQuery.sizeOf(context).width > 980;
+
+    return AppShell(
+      child: ListView(
+        padding: EdgeInsets.symmetric(horizontal: wide ? 36 : 16, vertical: 22),
+        children: [
+          Text(
+            'Notifikasi karyawan',
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: 32,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.7,
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Problem ketiga terselesaikan di sini: host langsung tahu tamunya sudah tiba — tanpa telepon resepsionis.',
+            style: TextStyle(color: AppColors.muted, height: 1.5),
+          ),
+          const SizedBox(height: 16),
+          SurfaceCard(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Masuk sebagai', style: TextStyle(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final h in DemoData.hosts)
+                      ChoiceChip(
+                        selected: hostId == h.id,
+                        label: Text('${h.name} · ${h.department}'),
+                        onSelected: (_) => setState(() => hostId = h.id),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          wide
+              ? Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 6, child: _Inbox(host: host, inbox: inbox)),
+                    const SizedBox(width: 16),
+                    Expanded(flex: 5, child: _MyGuests(host: host, guests: mine)),
+                  ],
+                )
+              : Column(
+                  children: [
+                    _Inbox(host: host, inbox: inbox),
+                    const SizedBox(height: 16),
+                    _MyGuests(host: host, guests: mine),
+                  ],
+                ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Inbox extends StatelessWidget {
+  const _Inbox({required this.host, required this.inbox});
+  final Host host;
+  final List<HostAlert> inbox;
+
+  @override
+  Widget build(BuildContext context) {
+    final store = GuestScope.of(context);
+    return SurfaceCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Kotak masuk ${host.name}',
+                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
+                ),
+              ),
+              if (inbox.any((a) => !a.read))
+                TextButton(onPressed: store.markAllRead, child: const Text('Tandai dibaca')),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (inbox.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 20),
+              child: Text(
+                'Belum ada notifikasi. Daftarkan tamu yang menemui karyawan ini untuk melihat alurnya.',
+                style: TextStyle(color: AppColors.muted),
+              ),
+            )
+          else
+            ...inbox.map((a) {
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: InkWell(
+                  onTap: () => store.markAlertRead(a.id),
+                  borderRadius: BorderRadius.circular(16),
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: a.read ? Colors.white : const Color(0xFFFFF7E0),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: a.read ? AppColors.line : AppColors.gold.withValues(alpha: 0.4)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            PassCodeBadge(code: a.guest.passCode),
+                            const SizedBox(width: 8),
+                            StatusChip(status: a.guest.status),
+                            const Spacer(),
+                            Text(
+                              DateFormat('HH.mm').format(a.createdAt),
+                              style: const TextStyle(color: AppColors.muted, fontSize: 12),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          '${a.guest.name} · ${a.guest.company}',
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(a.message, style: const TextStyle(height: 1.4, fontSize: 13)),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+}
+
+class _MyGuests extends StatelessWidget {
+  const _MyGuests({required this.host, required this.guests});
+  final Host host;
+  final List<Guest> guests;
+
+  @override
+  Widget build(BuildContext context) {
+    return SurfaceCard(
+      color: AppColors.ink,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Tamu ${host.name} hari ini',
+            style: const TextStyle(color: AppColors.goldSoft, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            guests.isEmpty ? 'Belum ada tamu yang menemui Anda.' : '${guests.length} kunjungan tercatat.',
+            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 20),
+          ),
+          const SizedBox(height: 14),
+          if (guests.isEmpty)
+            const Text(
+              'Saat resepsionis menerima tamu, status di sini ikut berubah.',
+              style: TextStyle(color: Colors.white60),
+            )
+          else
+            ...guests.map((g) {
+              return Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.06),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(g.name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+                          Text(
+                            '${g.company} · ${g.purpose.label}',
+                            style: const TextStyle(color: Colors.white60, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                    StatusChip(status: g.status),
+                  ],
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================
+//  HALAMAN: ADMIN  (dulu: lib/screens/admin_page.dart)
+// ============================================================
+
+class AdminPage extends StatefulWidget {
+  const AdminPage({super.key});
+
+  @override
+  State<AdminPage> createState() => _AdminPageState();
+}
+
+class _AdminPageState extends State<AdminPage> {
+  String query = '';
+  GuestStatus? filter;
+
+  @override
+  Widget build(BuildContext context) {
+    final store = GuestScope.of(context);
+    final items = store.filtered(query: query, status: filter);
+    final wide = MediaQuery.sizeOf(context).width > 1080;
+
+    return AppShell(
+      child: ListView(
+        padding: EdgeInsets.symmetric(horizontal: wide ? 36 : 16, vertical: 22),
+        children: [
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.end,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Monitor admin',
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 32,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.7,
+                    ),
+                  ),
+                  Text(
+                    '${DemoData.companyName} · ${DemoData.lobbyName}',
+                    style: const TextStyle(color: AppColors.muted),
+                  ),
+                ],
+              ),
+              TextButton.icon(
+                onPressed: () => Navigator.pushReplacementNamed(context, '/host'),
+                icon: Badge(
+                  isLabelVisible: store.unreadAlerts > 0,
+                  label: Text('${store.unreadAlerts}'),
+                  child: const Icon(Icons.notifications_outlined),
+                ),
+                label: const Text('Notifikasi karyawan'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          LayoutBuilder(
+            builder: (context, c) {
+              final cols = c.maxWidth > 900 ? 4 : 2;
+              final stats = [
+                ('Tamu hari ini', '${store.today.length}', Icons.groups_2_outlined, AppColors.ink),
+                ('Menunggu', '${store.countBy(GuestStatus.waiting)}', Icons.hourglass_top_rounded, AppColors.waiting),
+                ('Diterima', '${store.countBy(GuestStatus.accepted)}', Icons.verified_outlined, AppColors.accepted),
+                ('Selesai', '${store.countBy(GuestStatus.completed)}', Icons.task_alt_rounded, AppColors.done),
+              ];
+              return GridView.count(
+                crossAxisCount: cols,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                crossAxisSpacing: 12,
+                mainAxisSpacing: 12,
+                childAspectRatio: 2.1,
+                children: [
+                  for (final s in stats)
+                    SurfaceCard(
+                      padding: const EdgeInsets.all(14),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            backgroundColor: s.$4.withValues(alpha: 0.12),
+                            child: Icon(s.$3, color: s.$4),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    s.$2,
+                                    style: GoogleFonts.plusJakartaSans(
+                                      fontSize: 26,
+                                      fontWeight: FontWeight.w800,
+                                      height: 1,
+                                    ),
+                                  ),
+                                  Text(s.$1, style: const TextStyle(color: AppColors.muted, fontSize: 12)),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 18),
+          SurfaceCard(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              children: [
+                LayoutBuilder(
+                  builder: (context, c) {
+                    final search = TextField(
+                      onChanged: (v) => setState(() => query = v),
+                      decoration: const InputDecoration(
+                        prefixIcon: Icon(Icons.search),
+                        hintText: 'Cari nama, perusahaan, kode tamu, atau host…',
+                      ),
+                    );
+                    final chips = Wrap(
+                      spacing: 8,
+                      children: [
+                        _chip('Semua', filter == null, () => setState(() => filter = null)),
+                        _chip('Menunggu', filter == GuestStatus.waiting, () => setState(() => filter = GuestStatus.waiting)),
+                        _chip('Diterima', filter == GuestStatus.accepted, () => setState(() => filter = GuestStatus.accepted)),
+                        _chip('Selesai', filter == GuestStatus.completed, () => setState(() => filter = GuestStatus.completed)),
+                      ],
+                    );
+                    if (c.maxWidth > 720) {
+                      return Row(
+                        children: [
+                          Expanded(child: search),
+                          const SizedBox(width: 12),
+                          chips,
+                        ],
+                      );
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [search, const SizedBox(height: 10), chips],
+                    );
+                  },
+                ),
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    '${items.length} tamu ditemukan · data tidak lagi tercecer di buku atau spreadsheet.',
+                    style: const TextStyle(color: AppColors.muted, fontSize: 12),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          if (items.isEmpty)
+            const SurfaceCard(
+              child: Text('Tidak ada tamu pada filter ini. Coba daftar tamu baru dari Check-in.'),
+            )
+          else
+            ...items.map((g) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _GuestRow(guest: g),
+                )),
+        ],
+      ),
+    );
+  }
+
+  Widget _chip(String label, bool on, VoidCallback tap) {
+    return FilterChip(
+      selected: on,
+      label: Text(label),
+      onSelected: (_) => tap(),
+      selectedColor: AppColors.mist,
+    );
+  }
+}
+
+class _GuestRow extends StatelessWidget {
+  const _GuestRow({required this.guest});
+  final Guest guest;
+
+  @override
+  Widget build(BuildContext context) {
+    final store = GuestScope.of(context);
+    return SurfaceCard(
+      padding: const EdgeInsets.all(16),
+      child: LayoutBuilder(
+        builder: (context, c) {
+          final compact = c.maxWidth < 720;
+          final info = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  PassCodeBadge(code: guest.passCode),
+                  StatusChip(status: guest.status),
+                  TimeLabel(time: guest.checkInAt),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(guest.name, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18)),
+              Text(
+                '${guest.company} · ${guest.purpose.label}',
+                style: const TextStyle(color: AppColors.muted),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Bertemu ${guest.host.name} (${guest.host.department})',
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+            ],
+          );
+
+          final actions = Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (guest.status == GuestStatus.waiting)
+                FilledButton.icon(
+                  onPressed: () => store.accept(guest.id),
+                  icon: const Icon(Icons.how_to_reg, size: 18),
+                  label: const Text('Terima'),
+                ),
+              if (guest.status != GuestStatus.completed)
+                OutlinedButton.icon(
+                  onPressed: () => store.complete(guest.id),
+                  icon: const Icon(Icons.task_alt, size: 18),
+                  label: const Text('Selesai'),
+                ),
+              TextButton(
+                onPressed: () => Navigator.pushReplacementNamed(context, '/ticket', arguments: guest.id),
+                child: const Text('Lihat tiket'),
+              ),
+            ],
+          );
+
+          if (compact) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [info, const SizedBox(height: 12), actions],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: info),
+              actions,
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
